@@ -1,0 +1,20 @@
+# Deep Learning Core
+torch
+torchvision
+torchaudio
+
+# Data Processing & Visualization
+numpy
+pandas
+scipy
+scikit-learn
+matplotlib
+seaborn
+
+# Time-Series & Transformers
+transformers
+huggingface_hub
+
+# Interactive Notebooks
+jupyter
+ipykernel
