@@ -1,0 +1,16 @@
+# Python & Environments
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Large ML Artifacts & Data
+data/
+checkpoints/
+*.pt
+*.ckpt
+*.parquet
+*.csv
+
+# VS Code settings
+.vscode/
