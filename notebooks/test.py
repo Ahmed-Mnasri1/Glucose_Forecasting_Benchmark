@@ -6,14 +6,21 @@ start = time.time()
 import zipfile
 import pandas as pd
 
-with zipfile.ZipFile("data/raw/big-ideas-lab-glycemic-variability-and-wearable-device-data-1.1.3.zip") as z:
+with zipfile.ZipFile("data/raw/big_ideas_lab.zip") as z:
     with z.open("big-ideas-lab-glycemic-variability-and-wearable-device-data-1.1.3/001/Dexcom_001.csv") as f:
         df = pd.read_csv(f)
 
-print(df.head(20).to_string(index=False))
-print("Loaded rows:", len(df))
-
+print("type:", type(df))
 print("shape:", df.shape)
+print("dimensions:", df.ndim)
+print("\ncolumn dtypes:")
+print(df.dtypes)
+
+print("\ninfo:")
+df.info()
+
+print("\ndescribe:")
+print(df.describe(include="all"))
 df.to_csv("notebooks/output.csv", index=False)
 
 
