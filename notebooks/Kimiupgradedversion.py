@@ -16,10 +16,10 @@ TRAIN_FRACTION = 0.80    # Train on 80% of the series
 TEST_FRACTION = 0.20     # Test on 20% of the series
 FORECAST_HORIZON_MINUTES = 60  # Forecast 60 minutes ahead
 FORECAST_HORIZON_STEPS = max(1, FORECAST_HORIZON_MINUTES // 5)
-EPOCHS = 40
+EPOCHS = 50
 BATCH_SIZE = 64
-LEARNING_RATE = 0.001
-PATIENCE = 8             # Early stopping patience
+LEARNING_RATE = 0.0001
+PATIENCE = 12            # Early stopping patience
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 np.random.seed(42)
@@ -64,20 +64,27 @@ glucose_df.columns = ['timestamp', 'glucose']
 # Extract numpy array
 data = glucose_df['glucose'].values.reshape(-1, 1)
 
+# Add simple cyclical time-of-day features to help the model track daily patterns
+hours = glucose_df['timestamp'].dt.hour + glucose_df['timestamp'].dt.minute / 60.0
+sin_time = np.sin(2 * np.pi * hours / 24.0)
+cos_time = np.cos(2 * np.pi * hours / 24.0)
+feature_matrix = np.column_stack([data[:, 0], sin_time, cos_time])
+
 # ============================================================
 # 2. TEMPORAL TRAIN / TEST SPLIT
 # ============================================================
 split_idx = int(len(data) * TRAIN_FRACTION)
 
-# CRITICAL: Fit scaler ONLY on training data
+# CRITICAL: Fit scaler ONLY on training data for the glucose channel
 scaler = MinMaxScaler(feature_range=(0, 1))
 train_data_raw = data[:split_idx]
 scaler.fit(train_data_raw)
 
-# Transform full series
-scaled_full = scaler.transform(data)
-scaled_train = scaled_full[:split_idx]
-scaled_test = scaled_full[split_idx:]
+# Transform the glucose channel and keep the time-of-day features as-is
+scaled_glucose = scaler.transform(data).reshape(-1)
+scaled_features = np.column_stack([scaled_glucose, sin_time, cos_time])
+scaled_train = scaled_features[:split_idx]
+scaled_test = scaled_features[split_idx:]
 
 print(f"Training points:   {split_idx}")
 print(f"Test points:       {len(data) - split_idx}")
@@ -86,14 +93,14 @@ print(f"Forecast horizon:  {FORECAST_HORIZON_STEPS} steps = {FORECAST_HORIZON_ST
 # ============================================================
 # 3. CREATE SEQUENCES (Sliding Window)
 # ============================================================
-def create_sequences(dataset, lookback):
+def create_sequences(dataset, lookback, horizon):
     X, y = [], []
-    for i in range(lookback, len(dataset)):
-        X.append(dataset[i-lookback:i, 0])
-        y.append(dataset[i, 0])
+    for i in range(lookback, len(dataset) - horizon + 1):
+        X.append(dataset[i-lookback:i])
+        y.append(dataset[i:i+horizon, 0])
     return np.array(X), np.array(y)
 
-X_train_np, y_train_np = create_sequences(scaled_train, LOOKBACK)
+X_train_np, y_train_np = create_sequences(scaled_train, LOOKBACK, FORECAST_HORIZON_STEPS)
 
 # Validation split (also temporal, from the END of train portion)
 val_fraction = 0.1
@@ -104,10 +111,10 @@ X_train_np = X_train_np[:-val_size]
 y_train_np = y_train_np[:-val_size]
 
 # PyTorch tensors: (samples, timesteps, features)
-X_train = torch.tensor(X_train_np, dtype=torch.float32).unsqueeze(-1)
-y_train = torch.tensor(y_train_np, dtype=torch.float32).unsqueeze(-1)
-X_val   = torch.tensor(X_val_np,   dtype=torch.float32).unsqueeze(-1)
-y_val   = torch.tensor(y_val_np,   dtype=torch.float32).unsqueeze(-1)
+X_train = torch.tensor(X_train_np, dtype=torch.float32)
+y_train = torch.tensor(y_train_np, dtype=torch.float32)
+X_val   = torch.tensor(X_val_np,   dtype=torch.float32)
+y_val   = torch.tensor(y_val_np,   dtype=torch.float32)
 
 train_dataset = TensorDataset(X_train, y_train)
 train_loader  = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
@@ -116,7 +123,7 @@ train_loader  = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
 # 4. LSTM MODEL DEFINITION
 # ============================================================
 class GlucoseLSTM(nn.Module):
-    def __init__(self, input_size=1, hidden_size=64, num_layers=2, dropout=0.2):
+    def __init__(self, input_size=3, hidden_size=128, num_layers=2, dropout=0.1, horizon=FORECAST_HORIZON_STEPS):
         super(GlucoseLSTM, self).__init__()
         self.lstm = nn.LSTM(
             input_size=input_size,
@@ -126,15 +133,13 @@ class GlucoseLSTM(nn.Module):
             batch_first=True
         )
         self.dropout = nn.Dropout(dropout)
-        self.fc1 = nn.Linear(hidden_size, 32)
-        self.fc2 = nn.Linear(32, 1)
+        self.fc = nn.Linear(hidden_size, horizon)
     
     def forward(self, x):
-        out, _ = self.lstm(x)        # out: (batch, seq_len, hidden)
-        out = out[:, -1, :]          # Take last timestep only
+        out, _ = self.lstm(x)
+        out = out[:, -1, :]
         out = self.dropout(out)
-        out = self.fc1(out)
-        out = self.fc2(out)
+        out = self.fc(out)
         return out
 
 model = GlucoseLSTM().to(DEVICE)
@@ -193,26 +198,19 @@ if best_model_state:
 # 6. SHORT-HORIZON TEST FORECAST
 # ============================================================
 model.eval()
-predictions = []
 
-# Seed with the last known window from training
-last_window = scaled_train[-LOOKBACK:].copy()
-current_seq = torch.tensor(last_window, dtype=torch.float32).unsqueeze(0).to(DEVICE)
+# Use the last known window from the training portion to predict the next horizon steps
+last_window = scaled_train[-LOOKBACK:].reshape(1, LOOKBACK, 3)
+current_seq = torch.tensor(last_window, dtype=torch.float32).to(DEVICE)
 
 forecast_steps = min(FORECAST_HORIZON_STEPS, len(scaled_test))
 
 with torch.no_grad():
-    for _ in range(forecast_steps):
-        pred = model(current_seq)
-        pred_val = pred.item()
-        predictions.append(pred_val)
-
-        # Roll window: drop oldest, append prediction
-        current_seq = torch.roll(current_seq, shifts=-1, dims=1)
-        current_seq[0, -1, 0] = pred_val
+    pred = model(current_seq)
+    predictions = pred.squeeze(0).cpu().numpy()
 
 # Inverse transform back to mg/dL
-predictions_inv = scaler.inverse_transform(np.array(predictions).reshape(-1, 1))
+predictions_inv = scaler.inverse_transform(predictions.reshape(-1, 1))
 
 # ============================================================
 # 7. PLOT & METRICS
