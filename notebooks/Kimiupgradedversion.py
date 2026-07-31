@@ -12,12 +12,18 @@ from torch.utils.data import DataLoader, TensorDataset
 # CONFIGURATION
 # ============================================================
 LOOKBACK = 48            # 48 steps × 5 min = 4 hours of history
-HIDDEN_FRACTION = 0.15   # Hide last 15% (~43 hours) from model
+TRAIN_FRACTION = 0.80    # Train on 80% of the series
+TEST_FRACTION = 0.20     # Test on 20% of the series
+FORECAST_HORIZON_MINUTES = 60  # Forecast 60 minutes ahead
+FORECAST_HORIZON_STEPS = max(1, FORECAST_HORIZON_MINUTES // 5)
 EPOCHS = 40
 BATCH_SIZE = 64
 LEARNING_RATE = 0.001
 PATIENCE = 8             # Early stopping patience
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+np.random.seed(42)
+torch.manual_seed(42)
 
 # ============================================================
 # 1. LOAD & CLEAN DEXCOM DATA
@@ -61,7 +67,7 @@ data = glucose_df['glucose'].values.reshape(-1, 1)
 # ============================================================
 # 2. TEMPORAL TRAIN / TEST SPLIT
 # ============================================================
-split_idx = int(len(data) * (1 - HIDDEN_FRACTION))
+split_idx = int(len(data) * TRAIN_FRACTION)
 
 # CRITICAL: Fit scaler ONLY on training data
 scaler = MinMaxScaler(feature_range=(0, 1))
@@ -71,9 +77,11 @@ scaler.fit(train_data_raw)
 # Transform full series
 scaled_full = scaler.transform(data)
 scaled_train = scaled_full[:split_idx]
+scaled_test = scaled_full[split_idx:]
 
 print(f"Training points:   {split_idx}")
-print(f"Hidden future:     {len(data) - split_idx} steps = {(len(data)-split_idx)*5/60:.1f} hours")
+print(f"Test points:       {len(data) - split_idx}")
+print(f"Forecast horizon:  {FORECAST_HORIZON_STEPS} steps = {FORECAST_HORIZON_STEPS*5/60:.0f} minutes")
 
 # ============================================================
 # 3. CREATE SEQUENCES (Sliding Window)
@@ -182,7 +190,7 @@ if best_model_state:
     model.load_state_dict(best_model_state)
 
 # ============================================================
-# 6. RECURSIVE MULTI-STEP PREDICTION
+# 6. SHORT-HORIZON TEST FORECAST
 # ============================================================
 model.eval()
 predictions = []
@@ -191,14 +199,14 @@ predictions = []
 last_window = scaled_train[-LOOKBACK:].copy()
 current_seq = torch.tensor(last_window, dtype=torch.float32).unsqueeze(0).to(DEVICE)
 
-future_steps = len(data) - split_idx
+forecast_steps = min(FORECAST_HORIZON_STEPS, len(scaled_test))
 
 with torch.no_grad():
-    for _ in range(future_steps):
+    for _ in range(forecast_steps):
         pred = model(current_seq)
         pred_val = pred.item()
         predictions.append(pred_val)
-        
+
         # Roll window: drop oldest, append prediction
         current_seq = torch.roll(current_seq, shifts=-1, dims=1)
         current_seq[0, -1, 0] = pred_val
@@ -209,24 +217,23 @@ predictions_inv = scaler.inverse_transform(np.array(predictions).reshape(-1, 1))
 # ============================================================
 # 7. PLOT & METRICS
 # ============================================================
-time_axis = np.arange(len(data))
-visible_time = time_axis[:split_idx]
-hidden_time  = time_axis[split_idx:]
+train_time = np.arange(split_idx)
+test_time = np.arange(split_idx, split_idx + forecast_steps)
 
 plt.figure(figsize=(14, 6))
 
-plt.plot(visible_time, data[:split_idx], color='steelblue', 
-         label='Known History (train)', linewidth=1.0, alpha=0.9)
-plt.plot(hidden_time, data[split_idx:], color='green', 
-         label='Hidden True Future (actual)', linewidth=2.0)
-plt.plot(hidden_time, predictions_inv, color='crimson', 
+plt.plot(train_time, data[:split_idx], color='steelblue', 
+         label='Train History', linewidth=1.0, alpha=0.9)
+plt.plot(test_time, data[split_idx:split_idx + forecast_steps], color='green', 
+         label='True Test Future', linewidth=2.0)
+plt.plot(test_time, predictions_inv, color='crimson', 
          label='LSTM Prediction', linewidth=2.0, linestyle='--')
-plt.axvline(x=split_idx, color='black', linestyle=':', alpha=0.7, label='Prediction Start')
+plt.axvline(x=split_idx, color='black', linestyle=':', alpha=0.7, label='Train/Test Split')
 plt.axhspan(70, 180, alpha=0.05, color='green', label='Target Range (70-180)')
 plt.axhline(70, color='orange', linestyle='--', alpha=0.5)
 plt.axhline(180, color='orange', linestyle='--', alpha=0.5)
 
-plt.title('LSTM Glucose Forecast: Prediction vs Hidden Reality')
+plt.title(f'LSTM Glucose Forecast: {FORECAST_HORIZON_MINUTES}-Minute Horizon')
 plt.xlabel('Time Step (5-min intervals)')
 plt.ylabel('Glucose (mg/dL)')
 plt.legend(loc='upper left')
@@ -234,13 +241,14 @@ plt.grid(True, alpha=0.3)
 plt.tight_layout()
 plt.show()
 
-# Metrics
-true_hidden = data[split_idx:]
-rmse = np.sqrt(np.mean((true_hidden - predictions_inv) ** 2))
-mae  = np.mean(np.abs(true_hidden - predictions_inv))
-mape = np.mean(np.abs((true_hidden - predictions_inv) / true_hidden)) * 100
+# Metrics on the short test horizon
+true_test = data[split_idx:split_idx + forecast_steps].reshape(-1)
+pred_test = predictions_inv.reshape(-1)
+rmse = np.sqrt(np.mean((true_test - pred_test) ** 2))
+mae  = np.mean(np.abs(true_test - pred_test))
+mape = np.mean(np.abs((true_test - pred_test) / true_test)) * 100
 
 print(f"RMSE: {rmse:.2f} mg/dL")
 print(f"MAE:  {mae:.2f} mg/dL")
 print(f"MAPE: {mape:.2f}%")
-print(f"Within ±15 mg/dL: {np.mean(np.abs(true_hidden - predictions_inv) <= 15)*100:.1f}%")
+print(f"Within ±15 mg/dL: {np.mean(np.abs(true_test - pred_test) <= 15)*100:.1f}%")
