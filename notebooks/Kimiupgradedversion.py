@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
@@ -10,8 +12,8 @@ from torch.utils.data import DataLoader, TensorDataset
 # CONFIGURATION
 # ============================================================
 LOOKBACK = 48            # 48 steps × 5 min = 4 hours of history
-HIDDEN_FRACTION = 0.20   # Hide last 20% (~43 hours) from model
-EPOCHS = 60
+HIDDEN_FRACTION = 0.15   # Hide last 15% (~43 hours) from model
+EPOCHS = 40
 BATCH_SIZE = 64
 LEARNING_RATE = 0.001
 PATIENCE = 8             # Early stopping patience
@@ -20,20 +22,36 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 # ============================================================
 # 1. LOAD & CLEAN DEXCOM DATA
 # ============================================================
-df = pd.read_csv('Dexcom_001.csv')
+script_dir = Path(__file__).resolve().parent
+candidate_paths = [
+    script_dir / 'participant_001.csv',
+    script_dir.parent / 'data' / 'raw' / 'participant_001.csv',
+    script_dir.parent / 'notebooks' / 'participant_001.csv',
+]
+
+data_path = next((path for path in candidate_paths if path.exists()), None)
+if data_path is None:
+    raise FileNotFoundError('Could not find participant_001.csv. Check the file name or location.')
+
+print(f'Loading data from: {data_path}')
+df = pd.read_csv(data_path)
+
+# Support both the original Dexcom export column names and the cleaned workspace file
+timestamp_col = 'Timestamp (YYYY-MM-DDThh:mm:ss)' if 'Timestamp (YYYY-MM-DDThh:mm:ss)' in df.columns else 'Timestamp'
+glucose_col = 'Glucose Value (mg/dL)' if 'Glucose Value (mg/dL)' in df.columns else 'Value'
 
 # Keep only Estimated Glucose Value (EGV) rows with valid readings
 glucose_df = df[df['Event Type'] == 'EGV'].copy()
-glucose_df = glucose_df[glucose_df['Glucose Value (mg/dL)'].notna()]
+glucose_df = glucose_df[glucose_df[glucose_col].notna()].copy()
 
 # Parse timestamps and sort
-glucose_df['timestamp'] = pd.to_datetime(glucose_df['Timestamp (YYYY-MM-DDThh:mm:ss)'])
+glucose_df['timestamp'] = pd.to_datetime(glucose_df[timestamp_col])
 glucose_df = glucose_df.sort_values('timestamp')
 
 # Resample to strict 5-minute grid (fills gaps like the 3-hour dropout in your data)
 glucose_df = glucose_df.set_index('timestamp')
-glucose_df = glucose_df[['Glucose Value (mg/dL)']].resample('5min').mean()
-glucose_df['Glucose Value (mg/dL)'] = glucose_df['Glucose Value (mg/dL)'].interpolate()
+glucose_df = glucose_df[[glucose_col]].resample('5min').mean()
+glucose_df[glucose_col] = glucose_df[glucose_col].interpolate()
 glucose_df = glucose_df.dropna().reset_index()
 glucose_df.columns = ['timestamp', 'glucose']
 

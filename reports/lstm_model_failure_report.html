@@ -1,0 +1,83 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>LSTM Model Failure Report</title>
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.5; padding: 24px; }
+    h1, h2, h3 { color: #1f2937; }
+    ul { margin-top: 6px; }
+    p { margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h1>Why the LSTM Glucose Forecasting Model Performed Poorly</h1>
+  <h2>Executive Summary</h2>
+  <p>The LSTM model in this project did not fail because of a single coding mistake. It underperformed because the forecasting task itself is much harder than the current setup makes it appear. The model was asked to predict a long future horizon from a limited input signal, and the forecast strategy caused errors to accumulate quickly.</p>
+
+  <h2>Project Context</h2>
+  <p>The current implementation in <a href="../notebooks/Kimiupgradedversion.py">notebooks/Kimiupgradedversion.py</a> uses a univariate LSTM trained on glucose history only. It predicts the future by feeding each previous forecast back into the next step, which is a difficult setup for long-range forecasting.</p>
+
+  <h2>Main Reasons for Poor Performance</h2>
+  <h3>1. Long-horizon recursive forecasting amplifies error</h3>
+  <p>The model is configured to hide a large portion of the future and then forecast many steps ahead in a recursive loop. This means:</p>
+  <ul>
+    <li>each prediction becomes the input for the next step,</li>
+    <li>small mistakes become larger over time,</li>
+    <li>the forecast gradually drifts away from the real trajectory.</li>
+  </ul>
+  <p>This is especially problematic for glucose signals because the series is noisy and highly nonlinear.</p>
+
+  <h3>2. The model uses only past glucose values</h3>
+  <p>The network receives only historical glucose values as input. In real life, glucose is influenced by:</p>
+  <ul>
+    <li>meal intake,</li>
+    <li>insulin dosing,</li>
+    <li>exercise,</li>
+    <li>stress and sleep,</li>
+    <li>circadian patterns.</li>
+  </ul>
+  <p>Without these factors, the model has limited information and cannot capture the true dynamics of the system.</p>
+
+  <h3>3. The task is closer to a difficult sequence forecasting problem than a simple next-step prediction</h3>
+  <p>The model is being asked to infer a future curve over a long period, not just the next few minutes. That is a much harder problem for a small recurrent network trained on one patient’s data.</p>
+
+  <h3>4. The data is noisy and irregular</h3>
+  <p>Even after resampling and interpolation, the data contains missing periods and variability. This can make training unstable and reduce the quality of the learned pattern.</p>
+
+  <h3>5. The evaluation setup is very strict</h3>
+  <p>The script compares the forecast against a hidden future segment. Because the forecast is generated recursively, any small inaccuracy is magnified. This makes the model appear much worse than a one-step or short-horizon model would.</p>
+
+  <h2>Why the Predictions Look Far from Reality</h2>
+  <p>The predictions are far away from the real values because the model is not just predicting the next point. It is repeatedly using its own earlier predictions as future inputs. That creates a compounding error effect.</p>
+  <p>In simple terms:</p>
+  <ul>
+    <li>the first step may be reasonable,</li>
+    <li>the second step is based on that imperfect first prediction,</li>
+    <li>the third step is based on the second imperfect one,</li>
+    <li>and so on.</li>
+  </ul>
+  <p>This causes the forecast to flatten, overshoot, or drift away from the real glucose curve.</p>
+
+  <h2>What Would Improve the Result</h2>
+  <h3>Better modeling choices</h3>
+  <ul>
+    <li>Use shorter forecast horizons instead of a very long recursive rollout.</li>
+    <li>Add input features such as insulin, carbohydrates, time of day, and activity.</li>
+    <li>Consider direct multi-step forecasting instead of recursive forecasting.</li>
+    <li>Use a stronger architecture or a more suitable forecasting approach for time series.</li>
+  </ul>
+
+  <h3>Better training choices</h3>
+  <ul>
+    <li>Tune the sequence length and hidden size carefully.</li>
+    <li>Try smaller learning rates and more stable training setups.</li>
+    <li>Use validation-based early stopping and compare against simple baselines.</li>
+  </ul>
+
+  <h2>Conclusion</h2>
+  <p>The LSTM model underperformed mainly because the forecasting task was too ambitious for the current input and forecasting strategy. Long-range recursive prediction, limited features, and noisy glucose dynamics together caused the model to drift far from the true signal.</p>
+  <p>This does not mean the model is useless. It means the current formulation is too challenging for a single univariate LSTM to solve well without stronger features and a more suitable forecasting approach.</p>
+</body>
+</html>
