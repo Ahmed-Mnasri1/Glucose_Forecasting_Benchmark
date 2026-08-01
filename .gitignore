@@ -14,3 +14,7 @@ checkpoints/
 
 # VS Code settings
 .vscode/
+
+# Local secrets
+.env
+.env.*
