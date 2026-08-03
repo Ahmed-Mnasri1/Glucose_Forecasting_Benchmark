@@ -44,6 +44,8 @@ BATCH_SIZE = 32
 EPOCHS = 40
 LEARNING_RATE = 1e-3
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+RUN_TRAINING = False  # set to True only when you want to train the model
+PREVIEW_ONLY = True  # skip heavy data loading and preprocessing for model-info inspection
 
 
 def read_csv_from_zip(zip_path: Path, member_path: str) -> pd.DataFrame:
@@ -261,7 +263,7 @@ def evaluate_model(model: GlucoseLSTM, loader: DataLoader) -> Tuple[np.ndarray, 
     return np.concatenate(y_list), np.concatenate(preds_list)
 
 
-def prepare_training_data(feature_frame: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[str]]:
+def prepare_training_data(feature_frame: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, DataLoader, DataLoader, DataLoader, List[str]]:
     """Prepare X/y matrices and train/val/test splits from the engineered features."""
     feature_frame = feature_frame.copy()
     feature_frame["target"] = feature_frame["glucose"].shift(-HORIZON)
@@ -303,8 +305,41 @@ def prepare_training_data(feature_frame: pd.DataFrame) -> Tuple[np.ndarray, np.n
     return X_train_scaled, X_val_scaled, X_test_scaled, y_train, y_val, y_test, train_loader, val_loader, test_loader, feature_columns
 
 
+def print_model_summary(model: GlucoseLSTM, input_size: int) -> None:
+    """Print a compact torchinfo-style summary of the model architecture and parameters."""
+    print("\nModel summary")
+    print("-" * 60)
+    print(f"Device: {DEVICE}")
+    print(f"Input size: {input_size}")
+    print(f"Hidden size: {model.lstm.hidden_size}")
+    print(f"Number of layers: {model.lstm.num_layers}")
+    print(f"Dropout: {model.dropout.p}")
+    print("\nParameter counts:")
+    total_params = 0
+    for name, param in model.named_parameters():
+        param_count = param.numel()
+        total_params += param_count
+        print(f"- {name}: {param_count}")
+    print(f"\nTotal trainable parameters: {total_params}")
+    print("-" * 60)
+
+
 def run_experiment(previous_metrics: Dict[str, float] | None = None) -> Dict[str, Dict[str, float]]:
     """Run the full experiment and return the training metrics."""
+    print("\nPreview mode enabled: skipping heavy data loading and preprocessing.")
+    print("The script will only print the model information for now.")
+
+    if PREVIEW_ONLY:
+        model = GlucoseLSTM(input_size=1).to(DEVICE)
+        print_model_summary(model, input_size=1)
+        print("\nPreview-only mode: no training, no full feature preprocessing, and no large CSV parsing were performed.")
+        print("Set RUN_TRAINING = True and PREVIEW_ONLY = False if you want the full experiment.")
+        return {
+            "train": {},
+            "validation": {},
+            "test": {},
+        }
+
     feature_frame = load_feature_frame()
     (
         _x_train,
@@ -319,6 +354,20 @@ def run_experiment(previous_metrics: Dict[str, float] | None = None) -> Dict[str
         feature_columns,
     ) = prepare_training_data(feature_frame)
 
+    model = GlucoseLSTM(input_size=len(feature_columns)).to(DEVICE)
+    print_model_summary(model, input_size=len(feature_columns))
+
+    print("\nTraining is currently disabled.")
+    print("Set RUN_TRAINING = True at the top of the file to begin training.")
+    if not RUN_TRAINING:
+        print("Training skipped. Review the model summary above and decide whether to proceed.")
+        return {
+            "train": {},
+            "validation": {},
+            "test": {},
+        }
+
+    # Training block is intentionally unreachable while RUN_TRAINING is False.
     model = train_model(train_loader, val_loader, input_size=len(feature_columns))
 
     y_true_test, y_pred_test = evaluate_model(model, test_loader)
